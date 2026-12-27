@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APD · Planning Portero + Pesas</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>APD · Planificador Semanal</h1>
+      <p>Organiza tus entrenos de campo, específico de portero, partido y pesas en casa según el microciclo.</p>
+    </header>
+
+    <section class="card">
+      <form id="plan-form">
+        <div class="form-grid">
+          <div>
+            <label class="field-label" for="fecha-lunes">Semana (se ajusta al lunes)</label>
+            <input type="date" id="fecha-lunes" required />
+          </div>
+
+          <div>
+            <label class="field-label" for="dia-partido">Día de partido</label>
+            <select id="dia-partido">
+              <option value="6">Sábado</option>
+              <option value="7" selected>Domingo</option>
+              <option value="1">Lunes</option>
+              <option value="2">Martes</option>
+              <option value="3">Miércoles</option>
+              <option value="4">Jueves</option>
+              <option value="5">Viernes</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="field-label" for="dia-portero">Específico de portero</label>
+            <select id="dia-portero">
+              <option value="">Ninguno esta semana</option>
+              <option value="1">Lunes</option>
+              <option value="2">Martes</option>
+              <option value="3" selected>Miércoles</option>
+              <option value="4">Jueves</option>
+              <option value="5">Viernes</option>
+              <option value="6">Sábado</option>
+              <option value="7">Domingo</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">Días de entreno con el equipo</label>
+          <div class="chips" id="dias-equipo">
+            <label class="chip"><input type="checkbox" value="1" /><span>Lun</span></label>
+            <label class="chip"><input type="checkbox" value="2" checked /><span>Mar</span></label>
+            <label class="chip"><input type="checkbox" value="3" /><span>Mié</span></label>
+            <label class="chip"><input type="checkbox" value="4" checked /><span>Jue</span></label>
+            <label class="chip"><input type="checkbox" value="5" /><span>Vie</span></label>
+            <label class="chip"><input type="checkbox" value="6" /><span>Sáb</span></label>
+            <label class="chip"><input type="checkbox" value="7" /><span>Dom</span></label>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="submit" id="btn-generar">Generar / recalcular semana</button>
+          <span class="status" id="status-msg"></span>
+        </div>
+      </form>
+    </section>
+
+    <section>
+      <div class="week-header">
+        <h2 id="week-title">Planning semanal</h2>
+      </div>
+      <div class="days-grid" id="planning-grid"></div>
+    </section>
+  </main>
+
+  <script>
+    const DIAS_NOMBRE = {
+      1: 'Lunes',
+      2: 'Martes',
+      3: 'Miércoles',
+      4: 'Jueves',
+      5: 'Viernes',
+      6: 'Sábado',
+      7: 'Domingo',
+    };
+
+    const ENFOQUES_LABEL = {
+      fuerza_inferior: 'Pesas · Fuerza inferior',
+      fuerza_superior: 'Pesas · Fuerza superior',
+      potencia_bajo_vol: 'Pesas · Potencia bajo vol.',
+      full_body_ligero: 'Pesas · Full body ligero',
+      movilidad_activacion: 'Movilidad / Activación',
+    };
+
+    const fechaInput = document.getElementById('fecha-lunes');
+    const partidoSelect = document.getElementById('dia-partido');
+    const porteroSelect = document.getElementById('dia-portero');
+    const equipoChecks = () => [...document.querySelectorAll('#dias-equipo input[type="checkbox"]')];
+    const form = document.getElementById('plan-form');
+    const btnGenerar = document.getElementById('btn-generar');
+    const statusMsg = document.getElementById('status-msg');
+    const weekTitle = document.getElementById('week-title');
+    const grid = document.getElementById('planning-grid');
+
+    function aISO(fecha) {
+      const y = fecha.getFullYear();
+      const m = String(fecha.getMonth() + 1).padStart(2, '0');
+      const d = String(fecha.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function obtenerLunesInicial() {
+      const hoy = new Date();
+      const f = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+      const dow = f.getDay(); // 0=dom, 1=lun...
+      // Si hoy es domingo, arrancamos mirando la semana que empieza mañana lunes
+      const diff = dow === 0 ? 1 : 1 - dow;
+      f.setDate(f.getDate() + diff);
+      return aISO(f);
+    }
+
+    function normalizarALunes(isoStr) {
+      if (!isoStr) return obtenerLunesInicial();
+      const [y, m, d] = isoStr.split('-').map(Number);
+      const f = new Date(y, m - 1, d);
+      const dow = f.getDay();
+      const diff = dow === 0 ? -6 : 1 - dow;
+      f.setDate(f.getDate() + diff);
+      return aISO(f);
+    }
+
+    function etiquetaMD(dia, diaPartido) {
+      const dist = (diaPartido - dia + 7) % 7;
+      if (dist === 0) return 'MD';
+      if (dist === 6) return 'MD+1';
+      return `MD-${dist}`;
+    }
+
+    function escaparHTML(texto) {
+      const div = document.createElement('div');
+      div.textContent = texto ?? '';
+      return div.innerHTML;
+    }
+
+    function setStatus(texto, tipo = '') {
+      statusMsg.textContent = texto;
+      statusMsg.className = `status ${tipo}`.trim();
+    }
+
+    function renderizarPlanning(data) {
+      const diaPartido = Number(data.semana.dia_partido);
+      const lunes = fechaInput.value;
+      weekTitle.textContent = `Planning · semana del ${lunes}`;
+
+      const futbolPorDia = new Map();
+      for (const ev of data.futbol) {
+        if (!futbolPorDia.has(ev.dia_semana)) futbolPorDia.set(ev.dia_semana, []);
+        futbolPorDia.get(ev.dia_semana).push(ev.tipo);
+      }
+
+      const pesasPorDia = new Map();
+      for (const s of data.pesas) {
+        pesasPorDia.set(s.dia_semana, s);
+      }
+
+      grid.innerHTML = '';
+
+      for (let d = 1; d <= 7; d++) {
+        const eventos = futbolPorDia.get(d) || [];
+        const sesion = pesasPorDia.get(d);
+        const esPartido = d === diaPartido;
+
+        const card = document.createElement('article');
+        card.className = `day-card${esPartido ? ' is-match' : ''}`;
+
+        const badgesHTML = [];
+        if (eventos.includes('equipo')) badgesHTML.push('<span class="badge equipo">Equipo</span>');
+        if (eventos.includes('portero')) badgesHTML.push('<span class="badge portero">Portero</span>');
+        if (eventos.includes('partido')) badgesHTML.push('<span class="badge partido">Partido</span>');
+        if (sesion) {
+          const txt = ENFOQUES_LABEL[sesion.enfoque] || sesion.enfoque;
+          badgesHTML.push(`<span class="badge pesas">${escaparHTML(txt)}</span>`);
+        }
+
+        let cuerpoHTML = '';
+        if (sesion && sesion.ejercicios.length > 0) {
+          const items = sesion.ejercicios
+            .map(
+              (ej) => `
+              <li>
+                <span class="ej-name">${escaparHTML(ej.nombre)}</span>
+                <span class="ej-meta">${escaparHTML(ej.series)}×${escaparHTML(ej.reps)}</span>
+              </li>`
+            )
+            .join('');
+          cuerpoHTML = `<ul class="exercises">${items}</ul>`;
+        } else if (eventos.length === 0) {
+          cuerpoHTML = '<div class="rest-note">Descanso o recuperación activa</div>';
+        }
+
+        card.innerHTML = `
+          <div class="day-top">
+            <span class="day-name">${DIAS_NOMBRE[d]}</span>
+            <span class="md-tag">${etiquetaMD(d, diaPartido)}</span>
+          </div>
+          <div class="badges">${badgesHTML.join('')}</div>
+          ${cuerpoHTML}
+        `;
+
+        grid.appendChild(card);
+      }
+    }
+
+    function sincronizarFormulario(data) {
+      partidoSelect.value = String(data.semana.dia_partido);
+      const diasEquipo = new Set(
+        data.futbol.filter((e) => e.tipo === 'equipo').map((e) => String(e.dia_semana))
+      );
+      const porteroEv = data.futbol.find((e) => e.tipo === 'portero');
+      porteroSelect.value = porteroEv ? String(porteroEv.dia_semana) : '';
+
+      for (const cb of equipoChecks()) {
+        cb.checked = diasEquipo.has(cb.value);
+      }
+    }
+
+    async function cargarSemana(fechaLunes) {
+      try {
+        const res = await fetch(`/api/semanas/${encodeURIComponent(fechaLunes)}`);
+        if (res.status === 404) {
+          weekTitle.textContent = `Semana del ${fechaLunes}`;
+          grid.innerHTML = '<div class="card rest-note">Todavía no hay planning guardado para esta semana. Ajusta tus días y pulsa "Generar / recalcular semana".</div>';
+          setStatus('');
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const data = await res.json();
+        sincronizarFormulario(data);
+        renderizarPlanning(data);
+        setStatus('Planning cargado desde PostgreSQL.', 'ok');
+      } catch (err) {
+        console.error(err);
+        setStatus('Error al cargar la semana.', 'error');
+      }
+    }
+
+    fechaInput.addEventListener('change', () => {
+      const lunes = normalizarALunes(fechaInput.value);
+      fechaInput.value = lunes;
+      cargarSemana(lunes);
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fecha_lunes = normalizarALunes(fechaInput.value);
+      fechaInput.value = fecha_lunes;
+
+      const dia_partido = Number(partidoSelect.value);
+      const dias_futbol = equipoChecks()
+        .filter((cb) => cb.checked)
+        .map((cb) => ({ dia: Number(cb.value), tipo: 'equipo' }));
+
+      if (porteroSelect.value) {
+        dias_futbol.push({ dia: Number(porteroSelect.value), tipo: 'portero' });
+      }
+
+      btnGenerar.disabled = true;
+      setStatus('Generando planning...');
+
+      try {
+        const res = await fetch('/api/semanas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fecha_lunes, dia_partido, dias_futbol }),
+        });
+
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.error || 'Error al guardar');
+
+        await cargarSemana(fecha_lunes);
+        setStatus('Semana guardada y actualizada.', 'ok');
+      } catch (err) {
+        console.error(err);
+        setStatus(`No se pudo generar: ${err.message}`, 'error');
+      } finally {
+        btnGenerar.disabled = false;
+      }
+    });
+
+    // Arranque inicial
+    const lunesInicial = obtenerLunesInicial();
+    fechaInput.value = lunesInicial;
+    cargarSemana(lunesInicial);
+  </script>
+</body>
+</html>
