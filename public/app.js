@@ -1,3 +1,5 @@
+const STORAGE_KEY = 'apd_offline_semanas_v1';
+
 const DIAS_NOMBRE = {
   1: 'Lunes',
   2: 'Martes',
@@ -11,10 +13,6 @@ const DIAS_NOMBRE = {
 const ENFOQUES_LABEL = {
   full_body: 'Pesas · Cuerpo completo',
   tren_superior: 'Pesas · Tren superior (MD-1)',
-  fuerza_inferior: 'Pesas · Fuerza inferior',
-  fuerza_superior: 'Pesas · Fuerza superior',
-  potencia_bajo_vol: 'Pesas · Potencia bajo vol.',
-  movilidad_activacion: 'Movilidad / Activación',
 };
 
 const BLOQUES_LABEL = {
@@ -24,21 +22,114 @@ const BLOQUES_LABEL = {
   core: 'Core',
 };
 
+// Tu catálogo fijo (banco regulable + mancuernas de 10 kg)
+const EJERCICIOS_BASE = [
+  // Empuje
+  { id: 1,  nombre: 'Press banca con mancuernas',              bloque: 'empuje',  series: 3, reps: '20' },
+  { id: 2,  nombre: 'Press de hombros sentado',                bloque: 'empuje',  series: 3, reps: '16' },
+  { id: 3,  nombre: 'Fondos en banco',                         bloque: 'empuje',  series: 3, reps: '16' },
+  { id: 4,  nombre: 'Aperturas de pectoral tumbado en banco',  bloque: 'empuje',  series: 3, reps: '12' },
+  { id: 5,  nombre: 'Elevaciones laterales',                   bloque: 'empuje',  series: 3, reps: '10' },
+  // Tirón
+  { id: 6,  nombre: 'Remo a un brazo apoyado sobre banco',     bloque: 'tiron',   series: 3, reps: '12' },
+  { id: 7,  nombre: 'Curl martillo',                           bloque: 'tiron',   series: 3, reps: '20' },
+  { id: 8,  nombre: 'Remo inclinado con ambas mancuernas',     bloque: 'tiron',   series: 3, reps: '10' },
+  // Piernas
+  { id: 9,  nombre: 'Sentadilla goblet con ambas mancuernas',  bloque: 'piernas', series: 3, reps: '10' },
+  { id: 10, nombre: 'Zancadas con mancuernas',                 bloque: 'piernas', series: 3, reps: '10/pierna' },
+  { id: 11, nombre: 'Peso muerto rumano con ambas mancuernas', bloque: 'piernas', series: 3, reps: '10' },
+  // Core
+  { id: 12, nombre: 'Completo de abdominales variados',        bloque: 'core',    series: 1, reps: '150 reps' },
+];
+
 const fechaInput = document.getElementById('fecha-lunes');
 const partidoSelect = document.getElementById('dia-partido');
 const porteroSelect = document.getElementById('dia-portero');
 const equipoChecks = () => [...document.querySelectorAll('#dias-equipo input[type="checkbox"]')];
 const form = document.getElementById('plan-form');
-const btnGenerar = document.getElementById('btn-generar');
 const statusMsg = document.getElementById('status-msg');
 const weekTitle = document.getElementById('week-title');
 const grid = document.getElementById('planning-grid');
 
 let semanaActual = null;
-let catalogoEjercicios = [];
-let ejercicioAbiertoId = null;
-const borradoresEdicion = new Map(); // sesionId -> array temporal de ejercicios
+const borradoresEdicion = new Map(); // dia_semana -> array temporal de ejercicios
 
+// --- Persistencia local ---
+function leerSemanasGuardadas() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function guardarSemanaLocal(fechaLunes, data) {
+  const todas = leerSemanasGuardadas();
+  todas[fechaLunes] = data;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(todas));
+}
+
+// --- Algoritmo de planificación (mismas 5 reglas que src/planner.js) ---
+function calcularSesionesSemana(diaPartido, eventosFutbol) {
+  const diasConFutbol = new Set(eventosFutbol.map((e) => e.dia));
+  if (diaPartido !== null) diasConFutbol.add(diaPartido);
+
+  const diasLibresObligatorios = new Set();
+  if (diaPartido === 6) diasLibresObligatorios.add(7);
+  if (diaPartido === 7) diasLibresObligatorios.add(6);
+
+  const esDiaDisponible = (d) => !diasConFutbol.has(d) && !diasLibresObligatorios.has(d);
+  const esVisperaPartido = (d) => diaPartido !== null && (diaPartido - d + 7) % 7 === 1;
+
+  const sesiones = new Map();
+
+  for (let d = 1; d <= 5; d++) {
+    if (!esDiaDisponible(d)) continue;
+    const enfoque = esVisperaPartido(d) ? 'tren_superior' : 'full_body';
+    if (sesiones.get(d - 1) === enfoque) continue;
+    sesiones.set(d, enfoque);
+  }
+
+  const hayPartidoFinde = diaPartido === 6 || diaPartido === 7;
+  if (!hayPartidoFinde) {
+    const sabLibre = esDiaDisponible(6);
+    const domLibre = esDiaDisponible(7);
+    const enfoqueViernes = sesiones.get(5);
+
+    const enfoqueSab = esVisperaPartido(6) ? 'tren_superior' : 'full_body';
+    const enfoqueDom = esVisperaPartido(7) ? 'tren_superior' : 'full_body';
+
+    if (sabLibre && enfoqueViernes !== enfoqueSab) {
+      sesiones.set(6, enfoqueSab);
+    } else if (domLibre) {
+      sesiones.set(7, enfoqueDom);
+    }
+  }
+
+  return [...sesiones.entries()]
+    .map(([dia_semana, enfoque]) => ({ dia_semana, enfoque }))
+    .sort((a, b) => a.dia_semana - b.dia_semana);
+}
+
+function seleccionarEjercicios(enfoque) {
+  const bloques =
+    enfoque === 'tren_superior'
+      ? ['empuje', 'tiron', 'core']
+      : ['empuje', 'tiron', 'piernas', 'core'];
+
+  return EJERCICIOS_BASE
+    .filter((ej) => bloques.includes(ej.bloque))
+    .map((ej) => ({
+      ejercicio_id: ej.id,
+      nombre: ej.nombre,
+      bloque: ej.bloque,
+      series: ej.series,
+      reps: ej.reps,
+      hecho: false,
+    }));
+}
+
+// --- Utilidades de fecha y formato ---
 function aISO(fecha) {
   const y = fecha.getFullYear();
   const m = String(fecha.getMonth() + 1).padStart(2, '0');
@@ -86,114 +177,13 @@ function formatearCarga(series, reps) {
   return `${escaparHTML(series)}×${escaparHTML(reps)}`;
 }
 
-function formatearPeso(peso) {
-  return String(Number(peso));
-}
-
-function sugerirValoresSerie(ej) {
-  const registradas = ej.registradas || [];
-  if (registradas.length > 0) {
-    const ultima = registradas[registradas.length - 1];
-    return {
-      peso: formatearPeso(ultima.peso_kg),
-      reps: String(ultima.repeticiones),
-      rir: ultima.rir === null || ultima.rir === undefined ? '' : String(ultima.rir),
-    };
-  }
-
-  const pesoDefault =
-    ej.peso_default !== null && ej.peso_default !== undefined
-      ? formatearPeso(ej.peso_default)
-      : '0';
-  const matchReps = String(ej.reps).match(/\d+/);
-  const repsDefault = matchReps ? matchReps[0] : '10';
-  return { peso: pesoDefault, reps: repsDefault, rir: '' };
-}
-
-function ejercicioCompleto(ej) {
-  return (ej.registradas || []).length >= Number(ej.series);
-}
-
-function tieneSeriesRegistradas(data) {
-  if (!data || !Array.isArray(data.pesas)) return false;
-  return data.pesas.some((s) =>
-    (s.ejercicios || []).some((ej) => (ej.registradas || []).length > 0)
-  );
-}
-
 function setStatus(texto, tipo = '') {
   statusMsg.textContent = texto;
   statusMsg.className = `status ${tipo}`.trim();
 }
 
-async function cargarCatalogoEjercicios() {
-  try {
-    const res = await fetch('/api/ejercicios');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    catalogoEjercicios = await res.json();
-  } catch (err) {
-    console.error('No se pudo cargar el catálogo de ejercicios:', err);
-  }
-}
-
-function renderizarCajonEjercicio(ej) {
-  const registradas = ej.registradas || [];
-  const objetivo = Number(ej.series);
-  const completo = registradas.length >= objetivo;
-  const sugerido = sugerirValoresSerie(ej);
-
-  const listaSeries =
-    registradas.length > 0
-      ? `<ul class="logged-sets">
-          ${registradas
-            .map((s) => {
-              const rirTxt =
-                s.rir !== null && s.rir !== undefined ? ` · RIR ${escaparHTML(s.rir)}` : '';
-              return `
-                <li>
-                  <span class="set-summary">
-                    <strong>S${escaparHTML(s.num_serie)}</strong>
-                    ${escaparHTML(formatearPeso(s.peso_kg))} kg × ${escaparHTML(s.repeticiones)}${rirTxt}
-                  </span>
-                  <button
-                    type="button"
-                    class="btn-del-set"
-                    data-delete-serie="${s.id}"
-                    title="Eliminar serie"
-                    aria-label="Eliminar serie ${s.num_serie}"
-                  >×</button>
-                </li>`;
-            })
-            .join('')}
-         </ul>`
-      : '<p class="empty-sets">Sin series registradas todavía.</p>';
-
-  const bloqueAlta = completo
-    ? `<p class="sets-complete-note">Series objetivo completadas (${registradas.length}/${objetivo}). Borra una si necesitas editarla.</p>`
-    : `<form class="set-form" data-sesion-ejercicio-id="${ej.sesion_ejercicio_id}">
-        <label class="mini-field">
-          <span>Kg</span>
-          <input type="number" name="peso_kg" step="0.5" min="0" value="${escaparHTML(sugerido.peso)}" required />
-        </label>
-        <label class="mini-field">
-          <span>Reps</span>
-          <input type="number" name="repeticiones" step="1" min="1" value="${escaparHTML(sugerido.reps)}" required />
-        </label>
-        <label class="mini-field">
-          <span>RIR</span>
-          <input type="number" name="rir" step="1" min="0" max="5" placeholder="—" value="${escaparHTML(sugerido.rir)}" />
-        </label>
-        <button type="submit" class="btn-add-set">+ Serie</button>
-      </form>`;
-
-  return `
-    <div class="set-drawer">
-      ${listaSeries}
-      ${bloqueAlta}
-    </div>`;
-}
-
-function renderizarEjerciciosAgrupados(ejercicios) {
+// --- Renderizado ---
+function renderizarEjerciciosAgrupados(diaSemana, ejercicios) {
   if (ejercicios.length === 0) {
     return '<div class="rest-note">No hay ejercicios en esta sesión. Pulsa "Editar" para añadir.</div>';
   }
@@ -213,30 +203,22 @@ function renderizarEjerciciosAgrupados(ejercicios) {
   for (const grupo of grupos) {
     const titulo = BLOQUES_LABEL[grupo.bloque] || grupo.bloque;
     const items = grupo.items
-      .map((ej) => {
-        const id = Number(ej.sesion_ejercicio_id);
-        const abierto = ejercicioAbiertoId === id;
-        const hechas = (ej.registradas || []).length;
-        const objetivo = Number(ej.series);
-        const completo = hechas >= objetivo;
-
-        return `
-          <li class="ej-item${abierto ? ' is-open' : ''}${completo ? ' is-done' : ''}">
-            <button
-              type="button"
-              class="ej-toggle"
-              data-toggle-ej="${id}"
-              aria-expanded="${abierto}"
-            >
+      .map((ej) => `
+        <li class="ej-item${ej.hecho ? ' is-done' : ''}">
+          <button
+            type="button"
+            class="ej-toggle"
+            data-check-dia="${diaSemana}"
+            data-check-ej="${ej.ejercicio_id}"
+            aria-pressed="${ej.hecho}"
+          >
+            <span class="ej-left">
+              <span class="ej-check${ej.hecho ? ' checked' : ''}">${ej.hecho ? '✓' : ''}</span>
               <span class="ej-name">${escaparHTML(ej.nombre)}</span>
-              <span class="ej-right">
-                <span class="ej-meta">${formatearCarga(ej.series, ej.reps)}</span>
-                <span class="ej-count${completo ? ' done' : ''}">${hechas}/${objetivo}</span>
-              </span>
-            </button>
-            ${abierto ? renderizarCajonEjercicio(ej) : ''}
-          </li>`;
-      })
+            </span>
+            <span class="ej-meta">${formatearCarga(ej.series, ej.reps)}</span>
+          </button>
+        </li>`)
       .join('');
 
     html += `
@@ -249,9 +231,9 @@ function renderizarEjerciciosAgrupados(ejercicios) {
   return html;
 }
 
-function renderizarEditorSesion(sesionId, borrador) {
+function renderizarEditorSesion(diaSemana, borrador) {
   const idsPresentes = new Set(borrador.map((e) => Number(e.ejercicio_id)));
-  const disponibles = catalogoEjercicios.filter((e) => !idsPresentes.has(Number(e.id)));
+  const disponibles = EJERCICIOS_BASE.filter((e) => !idsPresentes.has(Number(e.id)));
 
   const listaHTML =
     borrador.length > 0
@@ -266,31 +248,9 @@ function renderizarEditorSesion(sesionId, borrador) {
                     <span class="edit-name">${escaparHTML(ej.nombre)}</span>
                   </div>
                   <div class="edit-actions">
-                    <button
-                      type="button"
-                      class="btn-icon"
-                      data-move-ej="${ej.ejercicio_id}"
-                      data-sesion-id="${sesionId}"
-                      data-dir="-1"
-                      title="Subir"
-                      ${idx === 0 ? 'disabled' : ''}
-                    >↑</button>
-                    <button
-                      type="button"
-                      class="btn-icon"
-                      data-move-ej="${ej.ejercicio_id}"
-                      data-sesion-id="${sesionId}"
-                      data-dir="1"
-                      title="Bajar"
-                      ${idx === borrador.length - 1 ? 'disabled' : ''}
-                    >↓</button>
-                    <button
-                      type="button"
-                      class="btn-icon danger"
-                      data-remove-ej="${ej.ejercicio_id}"
-                      data-sesion-id="${sesionId}"
-                      title="Quitar ejercicio del día"
-                    >×</button>
+                    <button type="button" class="btn-icon" data-move-ej="${ej.ejercicio_id}" data-dia="${diaSemana}" data-dir="-1" title="Subir" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" class="btn-icon" data-move-ej="${ej.ejercicio_id}" data-dia="${diaSemana}" data-dir="1" title="Bajar" ${idx === borrador.length - 1 ? 'disabled' : ''}>↓</button>
+                    <button type="button" class="btn-icon danger" data-remove-ej="${ej.ejercicio_id}" data-dia="${diaSemana}" title="Quitar ejercicio">×</button>
                   </div>
                 </li>`;
             })
@@ -302,9 +262,8 @@ function renderizarEditorSesion(sesionId, borrador) {
   if (disponibles.length > 0) {
     const porBloque = new Map();
     for (const ej of disponibles) {
-      const clave = ej.bloque || 'otros';
-      if (!porBloque.has(clave)) porBloque.set(clave, []);
-      porBloque.get(clave).push(ej);
+      if (!porBloque.has(ej.bloque)) porBloque.set(ej.bloque, []);
+      porBloque.get(ej.bloque).push(ej);
     }
 
     const optgroups = [...porBloque.entries()]
@@ -313,7 +272,7 @@ function renderizarEditorSesion(sesionId, borrador) {
         const opts = lista
           .map(
             (ej) =>
-              `<option value="${ej.id}">${escaparHTML(ej.nombre)} (${formatearCarga(ej.series_default, ej.reps_default)})</option>`
+              `<option value="${ej.id}">${escaparHTML(ej.nombre)} (${formatearCarga(ej.series, ej.reps)})</option>`
           )
           .join('');
         return `<optgroup label="${escaparHTML(label)}">${opts}</optgroup>`;
@@ -321,7 +280,7 @@ function renderizarEditorSesion(sesionId, borrador) {
       .join('');
 
     selectorHTML = `
-      <form class="add-exercise-form" data-add-ej-sesion="${sesionId}">
+      <form class="add-exercise-form" data-add-dia="${diaSemana}">
         <select name="ejercicio_id" required>
           <option value="">Seleccionar ejercicio para añadir...</option>
           ${optgroups}
@@ -329,22 +288,16 @@ function renderizarEditorSesion(sesionId, borrador) {
         <button type="submit" class="btn-add-set">+ Añadir</button>
       </form>`;
   } else {
-    selectorHTML =
-      '<p class="add-exercise-empty">Ya están todos los ejercicios de tu base de datos en esta sesión.</p>';
+    selectorHTML = '<p class="add-exercise-empty">Ya están todos tus ejercicios en esta sesión.</p>';
   }
 
-  return `
-    <div class="edit-panel">
-      ${listaHTML}
-      ${selectorHTML}
-    </div>`;
+  return `<div class="edit-panel">${listaHTML}${selectorHTML}</div>`;
 }
 
 function renderizarPlanning(data) {
   semanaActual = data;
   const diaPartido = data.semana.dia_partido ? Number(data.semana.dia_partido) : null;
-  const lunes = fechaInput.value;
-  weekTitle.textContent = `Planning · semana del ${lunes}`;
+  weekTitle.textContent = `Planning · semana del ${data.semana.fecha_lunes}`;
 
   const futbolPorDia = new Map();
   for (const ev of data.futbol) {
@@ -382,60 +335,39 @@ function renderizarPlanning(data) {
     let pieHTML = '';
 
     if (sesion) {
-      const sesionId = Number(sesion.sesion_id);
-      const enEdicion = borradoresEdicion.has(sesionId);
+      const enEdicion = borradoresEdicion.has(d);
       const totalEj = sesion.ejercicios.length;
-      const ejCompletos = sesion.ejercicios.filter(ejercicioCompleto).length;
-      const todosCompletos = totalEj > 0 && ejCompletos === totalEj;
-      const puedePulsarCompletar = sesion.completada || todosCompletos;
+      const ejHechos = sesion.ejercicios.filter((ej) => ej.hecho).length;
+      const todosCompletos = totalEj > 0 && ejHechos === totalEj;
+      const puedeCompletar = sesion.completada || todosCompletos;
 
       if (enEdicion) {
-        const borrador = borradoresEdicion.get(sesionId);
+        const borrador = borradoresEdicion.get(d);
         barraSesionHTML = `
           <div class="session-bar">
             <span class="session-progress">Editando (${borrador.length})</span>
             <div class="edit-header-actions">
-              <button
-                type="button"
-                class="btn-cancel-edit"
-                data-cancel-edit="${sesionId}"
-              >Cancelar</button>
-              <button
-                type="button"
-                class="btn-save-edit"
-                data-save-edit="${sesionId}"
-              >Guardar</button>
+              <button type="button" class="btn-cancel-edit" data-cancel-edit="${d}">Cancelar</button>
+              <button type="button" class="btn-save-edit" data-save-edit="${d}">Guardar</button>
             </div>
           </div>`;
-
-        cuerpoHTML = renderizarEditorSesion(sesionId, borrador);
+        cuerpoHTML = renderizarEditorSesion(d, borrador);
       } else {
         barraSesionHTML = `
           <div class="session-bar">
-            <span class="session-progress">${ejCompletos}/${totalEj} completos</span>
-            <button
-              type="button"
-              class="btn-edit-session"
-              data-start-edit="${sesionId}"
-            >Editar</button>
+            <span class="session-progress">${ejHechos}/${totalEj} hechos</span>
+            <button type="button" class="btn-edit-session" data-start-edit="${d}">Editar</button>
           </div>`;
-
-        cuerpoHTML = renderizarEjerciciosAgrupados(sesion.ejercicios);
-
-        const tituloBoton = puedePulsarCompletar
-          ? ''
-          : 'Completa todas las series de todos los ejercicios primero';
-
+        cuerpoHTML = renderizarEjerciciosAgrupados(d, sesion.ejercicios);
         pieHTML = `
           <div class="session-footer">
-            <span class="session-progress">${todosCompletos ? 'Todo hecho' : `Faltan ${totalEj - ejCompletos}`}</span>
+            <span class="session-progress">${todosCompletos ? 'Todo hecho' : `Faltan ${totalEj - ejHechos}`}</span>
             <button
               type="button"
               class="btn-complete${sesion.completada ? ' active' : ''}"
-              data-toggle-sesion="${sesionId}"
-              data-completada="${sesion.completada}"
-              ${puedePulsarCompletar ? '' : 'disabled'}
-              ${tituloBoton ? `title="${tituloBoton}"` : ''}
+              data-toggle-sesion="${d}"
+              ${puedeCompletar ? '' : 'disabled'}
+              ${puedeCompletar ? '' : 'title="Marca todos los ejercicios antes de completar el día"'}
             >
               ${sesion.completada ? '✓ Completada' : 'Marcar completada'}
             </button>
@@ -473,55 +405,42 @@ function sincronizarFormulario(data) {
   }
 }
 
-async function cargarSemana(fechaLunes, { limpiarEstado = false, silencioso = false } = {}) {
-  if (limpiarEstado) {
-    ejercicioAbiertoId = null;
-    borradoresEdicion.clear();
+function cargarSemana(fechaLunes) {
+  borradoresEdicion.clear();
+  const guardadas = leerSemanasGuardadas();
+  const data = guardadas[fechaLunes];
+
+  if (!data) {
+    semanaActual = null;
+    weekTitle.textContent = `Semana del ${fechaLunes}`;
+    grid.innerHTML =
+      '<div class="card rest-note">Todavía no hay planning para esta semana. Ajusta tus días y pulsa "Generar / recalcular semana".</div>';
+    setStatus('');
+    return;
   }
 
-  try {
-    const res = await fetch(`/api/semanas/${encodeURIComponent(fechaLunes)}`);
-    if (res.status === 404) {
-      semanaActual = null;
-      weekTitle.textContent = `Semana del ${fechaLunes}`;
-      grid.innerHTML =
-        '<div class="card rest-note">Todavía no hay planning guardado para esta semana. Ajusta tus días y pulsa "Generar / recalcular semana".</div>';
-      if (!silencioso) setStatus('');
-      return;
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-    const data = await res.json();
-    sincronizarFormulario(data);
-    renderizarPlanning(data);
-    if (!silencioso) setStatus('Planning cargado desde PostgreSQL.', 'ok');
-  } catch (err) {
-    console.error(err);
-    setStatus('Error al cargar la semana.', 'error');
-  }
+  sincronizarFormulario(data);
+  renderizarPlanning(data);
+  setStatus('Planning cargado (modo offline).', 'ok');
 }
 
+function persistirYRenderizar() {
+  if (!semanaActual) return;
+  guardarSemanaLocal(semanaActual.semana.fecha_lunes, semanaActual);
+  renderizarPlanning(semanaActual);
+}
+
+// --- Eventos del formulario principal ---
 fechaInput.addEventListener('change', () => {
   const lunes = normalizarALunes(fechaInput.value);
   fechaInput.value = lunes;
-  cargarSemana(lunes, { limpiarEstado: true });
+  cargarSemana(lunes);
 });
 
-form.addEventListener('submit', async (e) => {
+form.addEventListener('submit', (e) => {
   e.preventDefault();
   const fecha_lunes = normalizarALunes(fechaInput.value);
   fechaInput.value = fecha_lunes;
-
-  if (
-    semanaActual &&
-    semanaActual.semana.fecha_lunes.startsWith(fecha_lunes) &&
-    tieneSeriesRegistradas(semanaActual)
-  ) {
-    const confirmar = window.confirm(
-      'Esta semana ya tiene series registradas. Si la recalculas se borrarán esos registros. ¿Continuar?'
-    );
-    if (!confirmar) return;
-  }
 
   const dia_partido = partidoSelect.value ? Number(partidoSelect.value) : null;
   const dias_futbol = equipoChecks()
@@ -532,130 +451,112 @@ form.addEventListener('submit', async (e) => {
     dias_futbol.push({ dia: Number(porteroSelect.value), tipo: 'portero' });
   }
 
-  btnGenerar.disabled = true;
-  setStatus('Generando planning...');
-
-  try {
-    const res = await fetch('/api/semanas', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fecha_lunes, dia_partido, dias_futbol }),
-    });
-
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Error al guardar');
-
-    await cargarSemana(fecha_lunes, { limpiarEstado: true, silencioso: true });
-    setStatus('Semana guardada y actualizada.', 'ok');
-  } catch (err) {
-    console.error(err);
-    setStatus(`No se pudo generar: ${err.message}`, 'error');
-  } finally {
-    btnGenerar.disabled = false;
+  const futbol = dias_futbol.map((ev) => ({ dia_semana: ev.dia, tipo: ev.tipo }));
+  if (dia_partido !== null) {
+    futbol.push({ dia_semana: dia_partido, tipo: 'partido' });
   }
+
+  const pesas = calcularSesionesSemana(dia_partido, dias_futbol).map((s) => ({
+    dia_semana: s.dia_semana,
+    enfoque: s.enfoque,
+    completada: false,
+    ejercicios: seleccionarEjercicios(s.enfoque),
+  }));
+
+  borradoresEdicion.clear();
+  semanaActual = {
+    semana: { fecha_lunes, dia_partido },
+    futbol,
+    pesas,
+  };
+
+  persistirYRenderizar();
+  setStatus('Semana generada y guardada en el dispositivo.', 'ok');
 });
 
-// Delegación de clics dentro del grid
-grid.addEventListener('click', async (e) => {
-  // 1. Abrir/cerrar ejercicio (solo uno a la vez)
-  const toggleEjBtn = e.target.closest('[data-toggle-ej]');
-  if (toggleEjBtn) {
-    const id = Number(toggleEjBtn.dataset.toggleEj);
-    ejercicioAbiertoId = ejercicioAbiertoId === id ? null : id;
-    if (semanaActual) renderizarPlanning(semanaActual);
+// --- Eventos dentro del grid ---
+grid.addEventListener('click', (e) => {
+  // 1. Tachar / destachar ejercicio
+  const checkBtn = e.target.closest('[data-check-ej]');
+  if (checkBtn && semanaActual) {
+    const dia = Number(checkBtn.dataset.checkDia);
+    const ejId = Number(checkBtn.dataset.checkEj);
+    const sesion = semanaActual.pesas.find((s) => s.dia_semana === dia);
+    const ej = sesion?.ejercicios.find((x) => x.ejercicio_id === ejId);
+    if (!ej) return;
+
+    ej.hecho = !ej.hecho;
+    if (!ej.hecho) sesion.completada = false;
+    persistirYRenderizar();
     return;
   }
 
-  // 2. Entrar en modo edición creando borrador local
-  const startEditBtn = e.target.closest('[data-start-edit]');
-  if (startEditBtn) {
-    const sesionId = Number(startEditBtn.dataset.startEdit);
-    const sesion = semanaActual?.pesas.find((s) => Number(s.sesion_id) === sesionId);
+  // 2. Completar / reabrir sesión
+  const completeBtn = e.target.closest('[data-toggle-sesion]');
+  if (completeBtn && !completeBtn.disabled && semanaActual) {
+    const dia = Number(completeBtn.dataset.toggleSesion);
+    const sesion = semanaActual.pesas.find((s) => s.dia_semana === dia);
     if (!sesion) return;
 
-    if (catalogoEjercicios.length === 0) {
-      await cargarCatalogoEjercicios();
-    }
+    sesion.completada = !sesion.completada;
+    persistirYRenderizar();
+    setStatus(sesion.completada ? 'Sesión completada.' : 'Sesión reabierta.', 'ok');
+    return;
+  }
 
-    const borrador = sesion.ejercicios.map((ej) => ({
-      ejercicio_id: Number(ej.ejercicio_id),
-      nombre: ej.nombre,
-      bloque: ej.bloque,
-      series: ej.series,
-      reps: ej.reps,
-      registradas: ej.registradas || [],
-    }));
+  // 3. Entrar en edición (crea borrador)
+  const startEditBtn = e.target.closest('[data-start-edit]');
+  if (startEditBtn && semanaActual) {
+    const dia = Number(startEditBtn.dataset.startEdit);
+    const sesion = semanaActual.pesas.find((s) => s.dia_semana === dia);
+    if (!sesion) return;
 
-    borradoresEdicion.set(sesionId, borrador);
-    ejercicioAbiertoId = null;
+    borradoresEdicion.set(
+      dia,
+      sesion.ejercicios.map((ej) => ({ ...ej }))
+    );
     renderizarPlanning(semanaActual);
     return;
   }
 
-  // 3. Cancelar edición descartando el borrador
-  const cancelEditBtn = e.target.closest('[data-cancel-edit]');
-  if (cancelEditBtn) {
-    const sesionId = Number(cancelEditBtn.dataset.cancelEdit);
-    borradoresEdicion.delete(sesionId);
-    if (semanaActual) renderizarPlanning(semanaActual);
+  // 4. Cancelar edición
+  const cancelBtn = e.target.closest('[data-cancel-edit]');
+  if (cancelBtn && semanaActual) {
+    borradoresEdicion.delete(Number(cancelBtn.dataset.cancelEdit));
+    renderizarPlanning(semanaActual);
     setStatus('Cambios descartados.');
     return;
   }
 
-  // 4. Guardar cambios del borrador en PostgreSQL
-  const saveEditBtn = e.target.closest('[data-save-edit]');
-  if (saveEditBtn) {
-    const sesionId = Number(saveEditBtn.dataset.saveEdit);
-    const borrador = borradoresEdicion.get(sesionId);
-    const sesion = semanaActual?.pesas.find((s) => Number(s.sesion_id) === sesionId);
+  // 5. Guardar edición
+  const saveBtn = e.target.closest('[data-save-edit]');
+  if (saveBtn && semanaActual) {
+    const dia = Number(saveBtn.dataset.saveEdit);
+    const borrador = borradoresEdicion.get(dia);
+    const sesion = semanaActual.pesas.find((s) => s.dia_semana === dia);
     if (!borrador || !sesion) return;
 
-    const idsFinales = new Set(borrador.map((ej) => Number(ej.ejercicio_id)));
-    const eliminadosConSeries = sesion.ejercicios.filter(
-      (ej) => !idsFinales.has(Number(ej.ejercicio_id)) && (ej.registradas || []).length > 0
-    );
-
-    if (eliminadosConSeries.length > 0) {
-      const ok = window.confirm(
-        `Vas a quitar ${eliminadosConSeries.length} ejercicio(s) que ya tienen series registradas. Esas series se borrarán al guardar. ¿Continuar?`
-      );
-      if (!ok) return;
+    sesion.ejercicios = borrador;
+    if (borrador.length === 0 || borrador.some((ej) => !ej.hecho)) {
+      sesion.completada = false;
     }
 
-    saveEditBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/sesiones/${sesionId}/ejercicios`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ejercicio_ids: borrador.map((ej) => Number(ej.ejercicio_id)),
-        }),
-      });
-
-      const payload = await res.json();
-      if (!res.ok) throw new Error(payload.error || 'No se pudieron guardar los cambios');
-
-      borradoresEdicion.delete(sesionId);
-      await cargarSemana(fechaInput.value, { silencioso: true });
-      setStatus('Cambios guardados en la sesión.', 'ok');
-    } catch (err) {
-      console.error(err);
-      setStatus(`Error: ${err.message}`, 'error');
-      saveEditBtn.disabled = false;
-    }
+    borradoresEdicion.delete(dia);
+    persistirYRenderizar();
+    setStatus('Ejercicios del día actualizados.', 'ok');
     return;
   }
 
-  // 5. Reordenar ejercicio dentro del borrador (sin tocar BBDD aún)
+  // 6. Mover ejercicio en el borrador
   const moveBtn = e.target.closest('[data-move-ej]');
   if (moveBtn && !moveBtn.disabled) {
-    const ejercicioId = Number(moveBtn.dataset.moveEj);
-    const sesionId = Number(moveBtn.dataset.sesionId);
+    const dia = Number(moveBtn.dataset.dia);
+    const ejId = Number(moveBtn.dataset.moveEj);
     const dir = Number(moveBtn.dataset.dir);
-    const borrador = borradoresEdicion.get(sesionId);
+    const borrador = borradoresEdicion.get(dia);
     if (!borrador) return;
 
-    const idx = borrador.findIndex((ej) => Number(ej.ejercicio_id) === ejercicioId);
+    const idx = borrador.findIndex((ej) => ej.ejercicio_id === ejId);
     const nuevoIdx = idx + dir;
     if (idx < 0 || nuevoIdx < 0 || nuevoIdx >= borrador.length) return;
 
@@ -664,137 +565,49 @@ grid.addEventListener('click', async (e) => {
     return;
   }
 
-  // 6. Quitar ejercicio del borrador (sin tocar BBDD aún)
-  const removeEjBtn = e.target.closest('[data-remove-ej]');
-  if (removeEjBtn) {
-    const ejercicioId = Number(removeEjBtn.dataset.removeEj);
-    const sesionId = Number(removeEjBtn.dataset.sesionId);
-    const borrador = borradoresEdicion.get(sesionId);
+  // 7. Quitar ejercicio del borrador
+  const removeBtn = e.target.closest('[data-remove-ej]');
+  if (removeBtn) {
+    const dia = Number(removeBtn.dataset.dia);
+    const ejId = Number(removeBtn.dataset.removeEj);
+    const borrador = borradoresEdicion.get(dia);
     if (!borrador) return;
 
     borradoresEdicion.set(
-      sesionId,
-      borrador.filter((ej) => Number(ej.ejercicio_id) !== ejercicioId)
+      dia,
+      borrador.filter((ej) => ej.ejercicio_id !== ejId)
     );
     renderizarPlanning(semanaActual);
-    return;
-  }
-
-  // 7. Eliminar serie registrada
-  const delBtn = e.target.closest('[data-delete-serie]');
-  if (delBtn) {
-    const serieId = Number(delBtn.dataset.deleteSerie);
-    delBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/series/${serieId}`, { method: 'DELETE' });
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || 'No se pudo eliminar');
-      }
-      await cargarSemana(fechaInput.value, { silencioso: true });
-      setStatus('Serie eliminada.', 'ok');
-    } catch (err) {
-      console.error(err);
-      setStatus(`Error: ${err.message}`, 'error');
-      delBtn.disabled = false;
-    }
-    return;
-  }
-
-  // 8. Marcar / desmarcar sesión completada
-  const completeBtn = e.target.closest('[data-toggle-sesion]');
-  if (completeBtn && !completeBtn.disabled) {
-    const sesionId = Number(completeBtn.dataset.toggleSesion);
-    const nuevoEstado = completeBtn.dataset.completada !== 'true';
-    completeBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/sesiones/${sesionId}/completada`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ completada: nuevoEstado }),
-      });
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || 'No se pudo actualizar');
-      }
-      await cargarSemana(fechaInput.value, { silencioso: true });
-      setStatus(nuevoEstado ? 'Sesión marcada como completada.' : 'Sesión reabierta.', 'ok');
-    } catch (err) {
-      console.error(err);
-      setStatus(`Error: ${err.message}`, 'error');
-      completeBtn.disabled = false;
-    }
   }
 });
 
-// Delegación de envíos (nueva serie + añadir ejercicio al borrador)
-grid.addEventListener('submit', async (e) => {
-  const setForm = e.target.closest('.set-form');
-  if (setForm) {
-    e.preventDefault();
+grid.addEventListener('submit', (e) => {
+  const addForm = e.target.closest('.add-exercise-form');
+  if (!addForm) return;
+  e.preventDefault();
 
-    const sesionEjercicioId = Number(setForm.dataset.sesionEjercicioId);
-    const submitBtn = setForm.querySelector('button[type="submit"]');
-    const formData = new FormData(setForm);
+  const dia = Number(addForm.dataset.addDia);
+  const borrador = borradoresEdicion.get(dia);
+  const select = addForm.querySelector('select[name="ejercicio_id"]');
+  const ejId = Number(select.value);
+  if (!borrador || !ejId) return;
 
-    const payload = {
-      peso_kg: Number(formData.get('peso_kg')),
-      repeticiones: Number(formData.get('repeticiones')),
-      rir: formData.get('rir') === '' ? null : Number(formData.get('rir')),
-    };
+  const base = EJERCICIOS_BASE.find((x) => x.id === ejId);
+  if (!base || borrador.some((b) => b.ejercicio_id === ejId)) return;
 
-    submitBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/sesion-ejercicios/${sesionEjercicioId}/series`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+  borrador.push({
+    ejercicio_id: base.id,
+    nombre: base.nombre,
+    bloque: base.bloque,
+    series: base.series,
+    reps: base.reps,
+    hecho: false,
+  });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Error al registrar serie');
-
-      ejercicioAbiertoId = sesionEjercicioId;
-      await cargarSemana(fechaInput.value, { silencioso: true });
-      setStatus('Serie guardada.', 'ok');
-    } catch (err) {
-      console.error(err);
-      setStatus(`No se pudo guardar la serie: ${err.message}`, 'error');
-      submitBtn.disabled = false;
-    }
-    return;
-  }
-
-  const addEjForm = e.target.closest('.add-exercise-form');
-  if (addEjForm) {
-    e.preventDefault();
-
-    const sesionId = Number(addEjForm.dataset.addEjSesion);
-    const borrador = borradoresEdicion.get(sesionId);
-    const select = addEjForm.querySelector('select[name="ejercicio_id"]');
-    const ejercicioId = Number(select.value);
-    if (!borrador || !ejercicioId) return;
-
-    const ejCatalogo = catalogoEjercicios.find((c) => Number(c.id) === ejercicioId);
-    if (!ejCatalogo) return;
-
-    if (!borrador.some((b) => Number(b.ejercicio_id) === ejercicioId)) {
-      borrador.push({
-        ejercicio_id: Number(ejCatalogo.id),
-        nombre: ejCatalogo.nombre,
-        bloque: ejCatalogo.bloque,
-        series: ejCatalogo.series_default,
-        reps: ejCatalogo.reps_default,
-        registradas: [],
-      });
-    }
-
-    renderizarPlanning(semanaActual);
-  }
+  renderizarPlanning(semanaActual);
 });
 
 // Arranque inicial
 const lunesInicial = obtenerLunesInicial();
 fechaInput.value = lunesInicial;
-cargarCatalogoEjercicios();
 cargarSemana(lunesInicial);
