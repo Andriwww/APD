@@ -24,6 +24,7 @@
           <div>
             <label class="field-label" for="dia-partido">Día de partido</label>
             <select id="dia-partido">
+              <option value="">Sin partido esta semana</option>
               <option value="6">Sábado</option>
               <option value="7" selected>Domingo</option>
               <option value="1">Lunes</option>
@@ -89,11 +90,19 @@
     };
 
     const ENFOQUES_LABEL = {
+      full_body: 'Pesas · Cuerpo completo',
+      tren_superior: 'Pesas · Tren superior (MD-1)',
       fuerza_inferior: 'Pesas · Fuerza inferior',
       fuerza_superior: 'Pesas · Fuerza superior',
       potencia_bajo_vol: 'Pesas · Potencia bajo vol.',
-      full_body_ligero: 'Pesas · Full body ligero',
       movilidad_activacion: 'Movilidad / Activación',
+    };
+
+    const BLOQUES_LABEL = {
+      empuje: 'Empuje',
+      tiron: 'Tirón',
+      piernas: 'Piernas',
+      core: 'Core',
     };
 
     const fechaInput = document.getElementById('fecha-lunes');
@@ -116,8 +125,7 @@
     function obtenerLunesInicial() {
       const hoy = new Date();
       const f = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
-      const dow = f.getDay(); // 0=dom, 1=lun...
-      // Si hoy es domingo, arrancamos mirando la semana que empieza mañana lunes
+      const dow = f.getDay();
       const diff = dow === 0 ? 1 : 1 - dow;
       f.setDate(f.getDate() + diff);
       return aISO(f);
@@ -134,6 +142,7 @@
     }
 
     function etiquetaMD(dia, diaPartido) {
+      if (!diaPartido) return '';
       const dist = (diaPartido - dia + 7) % 7;
       if (dist === 0) return 'MD';
       if (dist === 6) return 'MD+1';
@@ -146,13 +155,51 @@
       return div.innerHTML;
     }
 
+    function formatearCarga(series, reps) {
+      if (Number(series) === 1 && String(reps).includes('reps')) {
+        return escaparHTML(reps);
+      }
+      return `${escaparHTML(series)}×${escaparHTML(reps)}`;
+    }
+
     function setStatus(texto, tipo = '') {
       statusMsg.textContent = texto;
       statusMsg.className = `status ${tipo}`.trim();
     }
 
+    function renderizarEjerciciosAgrupados(ejercicios) {
+      const porBloque = new Map();
+      for (const ej of ejercicios) {
+        const clave = ej.bloque || 'otros';
+        if (!porBloque.has(clave)) porBloque.set(clave, []);
+        porBloque.get(clave).push(ej);
+      }
+
+      let html = '<div class="exercise-groups">';
+      for (const [bloque, lista] of porBloque.entries()) {
+        const titulo = BLOQUES_LABEL[bloque] || bloque;
+        const items = lista
+          .map(
+            (ej) => `
+            <li>
+              <span class="ej-name">${escaparHTML(ej.nombre)}</span>
+              <span class="ej-meta">${formatearCarga(ej.series, ej.reps)}</span>
+            </li>`
+          )
+          .join('');
+
+        html += `
+          <div class="exercise-group">
+            <div class="ej-group-title">${escaparHTML(titulo)}</div>
+            <ul class="exercises">${items}</ul>
+          </div>`;
+      }
+      html += '</div>';
+      return html;
+    }
+
     function renderizarPlanning(data) {
-      const diaPartido = Number(data.semana.dia_partido);
+      const diaPartido = data.semana.dia_partido ? Number(data.semana.dia_partido) : null;
       const lunes = fechaInput.value;
       weekTitle.textContent = `Planning · semana del ${lunes}`;
 
@@ -172,7 +219,8 @@
       for (let d = 1; d <= 7; d++) {
         const eventos = futbolPorDia.get(d) || [];
         const sesion = pesasPorDia.get(d);
-        const esPartido = d === diaPartido;
+        const esPartido = diaPartido !== null && d === diaPartido;
+        const md = etiquetaMD(d, diaPartido);
 
         const card = document.createElement('article');
         card.className = `day-card${esPartido ? ' is-match' : ''}`;
@@ -188,24 +236,15 @@
 
         let cuerpoHTML = '';
         if (sesion && sesion.ejercicios.length > 0) {
-          const items = sesion.ejercicios
-            .map(
-              (ej) => `
-              <li>
-                <span class="ej-name">${escaparHTML(ej.nombre)}</span>
-                <span class="ej-meta">${escaparHTML(ej.series)}×${escaparHTML(ej.reps)}</span>
-              </li>`
-            )
-            .join('');
-          cuerpoHTML = `<ul class="exercises">${items}</ul>`;
+          cuerpoHTML = renderizarEjerciciosAgrupados(sesion.ejercicios);
         } else if (eventos.length === 0) {
-          cuerpoHTML = '<div class="rest-note">Descanso o recuperación activa</div>';
+          cuerpoHTML = '<div class="rest-note">Día libre</div>';
         }
 
         card.innerHTML = `
           <div class="day-top">
             <span class="day-name">${DIAS_NOMBRE[d]}</span>
-            <span class="md-tag">${etiquetaMD(d, diaPartido)}</span>
+            ${md ? `<span class="md-tag">${md}</span>` : ''}
           </div>
           <div class="badges">${badgesHTML.join('')}</div>
           ${cuerpoHTML}
@@ -216,7 +255,7 @@
     }
 
     function sincronizarFormulario(data) {
-      partidoSelect.value = String(data.semana.dia_partido);
+      partidoSelect.value = data.semana.dia_partido ? String(data.semana.dia_partido) : '';
       const diasEquipo = new Set(
         data.futbol.filter((e) => e.tipo === 'equipo').map((e) => String(e.dia_semana))
       );
@@ -260,7 +299,7 @@
       const fecha_lunes = normalizarALunes(fechaInput.value);
       fechaInput.value = fecha_lunes;
 
-      const dia_partido = Number(partidoSelect.value);
+      const dia_partido = partidoSelect.value ? Number(partidoSelect.value) : null;
       const dias_futbol = equipoChecks()
         .filter((cb) => cb.checked)
         .map((cb) => ({ dia: Number(cb.value), tipo: 'equipo' }));
@@ -292,7 +331,6 @@
       }
     });
 
-    // Arranque inicial
     const lunesInicial = obtenerLunesInicial();
     fechaInput.value = lunesInicial;
     cargarSemana(lunesInicial);

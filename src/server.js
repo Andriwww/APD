@@ -13,34 +13,44 @@ app.get('/api/health', async (req, res) => {
   res.json({ ok: true, db_time: rows[0].hora_servidor });
 });
 
-// Genera (o regenera) el planning completo de una semana
 app.post('/api/semanas', async (req, res) => {
-  const { fecha_lunes, dia_partido, dias_futbol = [] } = req.body;
+  const { fecha_lunes, dia_partido = null, dias_futbol = [] } = req.body;
 
-  if (!fecha_lunes || !dia_partido) {
-    return res.status(400).json({ error: 'Faltan fecha_lunes o dia_partido' });
+  if (!fecha_lunes) {
+    return res.status(400).json({ error: 'Falta fecha_lunes' });
+  }
+
+  const diaPartidoNorm =
+    dia_partido === null || dia_partido === '' ? null : Number(dia_partido);
+
+  if (
+    diaPartidoNorm !== null &&
+    (!Number.isInteger(diaPartidoNorm) || diaPartidoNorm < 1 || diaPartidoNorm > 7)
+  ) {
+    return res.status(400).json({ error: 'dia_partido debe estar entre 1 y 7 o ser null' });
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    // Crea la semana o actualiza el día de partido si ya existía ese lunes
     const { rows: [semana] } = await client.query(
       `INSERT INTO semanas (fecha_lunes, dia_partido)
        VALUES ($1, $2)
        ON CONFLICT (fecha_lunes)
        DO UPDATE SET dia_partido = EXCLUDED.dia_partido
        RETURNING id, fecha_lunes, dia_partido`,
-      [fecha_lunes, dia_partido]
+      [fecha_lunes, diaPartidoNorm]
     );
 
-    // Limpia planificación previa de esa semana para regenerarla limpia
     await client.query('DELETE FROM eventos_futbol WHERE semana_id = $1', [semana.id]);
     await client.query('DELETE FROM sesiones_pesas WHERE semana_id = $1', [semana.id]);
 
-    // Inserta entrenamientos de fútbol + el partido
-    const eventos = [...dias_futbol, { dia: dia_partido, tipo: 'partido' }];
+    const eventos = [...dias_futbol];
+    if (diaPartidoNorm !== null) {
+      eventos.push({ dia: diaPartidoNorm, tipo: 'partido' });
+    }
+
     for (const ev of eventos) {
       await client.query(
         `INSERT INTO eventos_futbol (semana_id, dia_semana, tipo)
@@ -50,8 +60,7 @@ app.post('/api/semanas', async (req, res) => {
       );
     }
 
-    // Calcula sesiones óptimas de pesas y elige ejercicios
-    const sesionesPlan = calcularSesionesSemana(dia_partido, dias_futbol);
+    const sesionesPlan = calcularSesionesSemana(diaPartidoNorm, dias_futbol);
 
     for (const s of sesionesPlan) {
       const { rows: [sesion] } = await client.query(
@@ -82,7 +91,6 @@ app.post('/api/semanas', async (req, res) => {
   }
 });
 
-// Consulta el planning completo de una semana por su lunes (YYYY-MM-DD)
 app.get('/api/semanas/:fechaLunes', async (req, res) => {
   const { fechaLunes } = req.params;
 
@@ -112,6 +120,7 @@ app.get('/api/semanas/:fechaLunes', async (req, res) => {
              'sesion_ejercicio_id', se.id,
              'orden', se.orden,
              'nombre', e.nombre,
+             'bloque', e.bloque,
              'material', e.material_requerido,
              'series', se.series_obj,
              'reps', se.reps_obj
@@ -131,7 +140,6 @@ app.get('/api/semanas/:fechaLunes', async (req, res) => {
   res.json({ semana, futbol, pesas });
 });
 
-// Manejador global de errores (Express 5 captura automáticamente los async)
 app.use((err, req, res, next) => {
   console.error(err);
   res.status(500).json({ error: err.message });
