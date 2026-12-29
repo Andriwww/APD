@@ -37,59 +37,6 @@ El algoritmo de reparto semanal calcula automáticamente qué días entrenar pes
 
 ---
 
-## Estructura del proyecto
-
-```text
-APD/
-├── assets/                 # Iconos fuente y splash screen (PNG)
-├── public/                 # Aplicación web (servida por Capacitor)
-│   ├── index.html          # Estructura principal
-│   ├── styles.css          # Estilos y paleta editorial deportiva
-│   └── app.js              # Algoritmo de reparto, catálogo y lógica offline
-├── src/                    # Backend Express + PostgreSQL (rama main)
-│   ├── server.js
-│   ├── planner.js
-│   └── db.js
-├── capacitor.config.json   # Configuración de la app Android
-└── package.json
-```
-
----
-
-## Uso y compilación
-
-### 1. Probar en navegador (modo offline)
-En la rama `android-offline` no necesitas servidor: abre directamente `public/index.html` en cualquier navegador moderno.
-
-### 2. Compilar el archivo `.apk` para Android
-Requisitos previos: **Node.js** y **Android Studio** instalados.
-
-```bash
-# Instalar dependencias
-npm install
-
-# Sincronizar los archivos web (public/) con el proyecto nativo
-npx cap sync android
-
-# Abrir el proyecto en Android Studio
-npx cap open android
-```
-
-Dentro de Android Studio:
-1. Espera a que finalice **Gradle Sync**.
-2. Ve a **Build → Clean Project**.
-3. Genera el instalador en **Build → Generate App Bundles or APKs → Build APK(s)**.
-4. El archivo generado se encuentra en `android/app/build/outputs/apk/debug/app-debug.apk`.
-
-### 3. Regenerar iconos y splash screen
-Coloca tus imágenes en `assets/` (`icon-only.png`, `icon-foreground.png` con fondo transparente, `icon-background.png` y `splash.png`) y ejecuta:
-
-```bash
-npx capacitor-assets generate --android --iconBackgroundColor '#163a2b' --splashBackgroundColor '#f4f2ec'
-```
-
----
-
 ## Próximas mejoras
 
 * [ ] Formulario de configuración plegable y vista rápida centrada en el día de hoy.
